@@ -9,84 +9,45 @@
 #define SOILMOISTUREPIN 39
 #define BUTTONPIN 15
 #define DHTTYPE DHT11
+#define RELAYPIN 16
 
-byte lightChar[8] = {
-  0b00100,
-  0b10101,
-  0b01110,
-  0b11111,
-  0b01110,
-  0b10101,
-  0b00100,
-  0b00000
-};
+const char* WIFI_SSID = "Internet AP";
+const char* WIFI_PASSWORD = "123456789";
 
-// Classic thermometer icon
-byte tempChar[8] = {
-  0b00100,
-  0b01010,
-  0b01010,
-  0b01010,
-  0b01110,
-  0b11111,
-  0b11111,
-  0b01110
-};
+class PlantMonitor {
+private:
+    DHT dht;
+    LiquidCrystal_I2C lcd;
+    AsyncWebServer server;
 
-byte humidityChar[8] = {
-  0b00100,
-  0b00100,
-  0b01010,
-  0b01010,
-  0b10001,
-  0b10001,
-  0b01110,
-  0b00000
-};
+    bool relayState = false;
 
-byte soilChar[8] = {
-  B00100,
-  B00100,
-  B01110,
-  B01110,
-  B11111,
-  B11111,
-  B11111,
-  B01110
-};
+    struct SensorData {
+        float temperature = 0;
+        float humidity = 0;
+        int lightLevel = 0;
+        int soilMoisture = 0;
+    };
 
-byte degreesChar[8] = {
-  0b00110,
-  0b01001,
-  0b01001,
-  0b00110,
-  0b00000,
-  0b00000,
-  0b00000,
-  0b00000
-};
+    SensorData currentData;
+    unsigned long lastUpdateTime = 0;
+    const unsigned long UPDATE_INTERVAL = 2000;
+    bool isWiFiConnected = false;
+    bool isButtonPressed = false;
 
-byte verticalLineChar[8] = {
-  0b00100,
-  0b00100,
-  0b00100,
-  0b00100,
-  0b00100,
-  0b00100,
-  0b00100,
-  0b00100
-};
+    // Custom LCD Characters (previous definition)
+    byte customChars[6][8] = {
+        {0b00100, 0b01010, 0b01010, 0b01010, 0b01110, 0b11111, 0b11111, 0b01110},  // Temp
+        {0b00100, 0b00100, 0b01010, 0b01010, 0b10001, 0b10001, 0b01110, 0b00000},  // Humidity
+        {0b00100, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0b00100, 0b00000},  // Light
+        {0b00100, 0b00100, 0b01110, 0b01110, 0b11111, 0b11111, 0b11111, 0b01110},  // Soil
+        {0b00110, 0b01001, 0b01001, 0b00110, 0b00000, 0b00000, 0b00000, 0b00000},  // Degrees
+        {0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100}   // Vertical Line
+    };
 
-LiquidCrystal_I2C lcd(0x27, 16, 2);
-DHT dht(DHTPIN, DHTTYPE);
-
-// WiFi credentials
-const char* ssid = "Internet AP";
-const char* password = "123456789";
-
-// Updated HTML to include soil moisture
-const char index_html[] PROGMEM = R"rawliteral(
-<!DOCTYPE html><html><head>
+    // HTML Content (previous definition)
+    const char* htmlContent = R"rawliteral(
+        <!DOCTYPE html><html><head>
 <meta name='viewport' content='width=device-width, initial-scale=1.0'>
 <title>Plant Environment Monitor</title>
 <link href='https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css' rel='stylesheet'>
@@ -174,13 +135,13 @@ setInterval(updateData, 2000);
   <div class='card'>
     <div class='card-header'><i class='fas fa-thermometer-half'></i><h2 class='card-title'>Temperature</h2></div>
     <div class='range-labels'>
-      <span>10°C</span>
-      <span>40°C</span>
+      <span>10C</span>
+      <span>40C</span>
     </div>
     <div class='bar-container'>
       <div id='temp-bar' class='bar'><span id='temp-label' class='bar-label'>--</span></div>
     </div>
-    <div class='value-label'>Optimal: 18°C - 28°C</div>
+    <div class='value-label'>Optimal: 18C - 28C</div>
   </div>
 
   <!-- Humidity Card -->
@@ -209,198 +170,185 @@ setInterval(updateData, 2000);
     <div class='value-label'>Optimal: 30% - 70%</div>
   </div>
 </div></body></html>
-)rawliteral";
+    )rawliteral";
 
-AsyncWebServer server(80);
+    void checkAndControlRelay() {
+        // Control relay if soil moisture is below 35%
+        if (currentData.soilMoisture < 35) {
+            digitalWrite(RELAYPIN, HIGH);  // Turn relay ON
+            relayState = true;
+        } else {
+            digitalWrite(RELAYPIN, LOW);   // Turn relay OFF
+            relayState = false;
+        }
+    }
 
-// Global variables for sensor states
-float lastTemperature = 0;
-float lastHumidity = 0;
-int lastLight = 0;
-int lastSoilMoisture = 0;
-bool buttonPressed = false;
-bool forceSensorUpdate = false;
-unsigned long lastDebounceTime = 0;
-unsigned long debounceDelay = 50;
+public:
+    PlantMonitor() : 
+        dht(DHTPIN, DHTTYPE), 
+        lcd(0x27, 16, 2), 
+        server(80) {}
 
-int getLightPercentage() {
-  int rawValue = analogRead(LIGHTPIN);
-  return map(rawValue, 4095, 0, 0, 100);
-}
+    void begin() {
+        Serial.begin(115200);
+        pinMode(BUTTONPIN, INPUT_PULLUP);
+        pinMode(SOILMOISTUREPIN, INPUT);
 
-int getSoilMoisturePercentage() {
-  int rawValue = analogRead(SOILMOISTUREPIN);
-  // Calibrate these values based on your specific sensor
-  // Example mapping: adjust min and max values according to your sensor's dry and wet readings
-  return map(rawValue, 0, 4095, 0, 100);
-}
+        pinMode(RELAYPIN, OUTPUT);  // Set relay pin as output
+        digitalWrite(RELAYPIN, LOW);  // Ensure relay starts in OFF state
+        
+        dht.begin();
+        lcd.init();      
+        lcd.backlight();
+        
+        analogSetAttenuation(ADC_11db);
+        
+        for (int i = 0; i < 6; i++) {
+            lcd.createChar(i, customChars[i]);
+        }
 
-void checkButton() {
-  int reading = digitalRead(BUTTONPIN);
-  
-  if ((millis() - lastDebounceTime) > debounceDelay) {
-    bool newButtonState = (reading == LOW);
-    
-    if (newButtonState != buttonPressed) {
-      buttonPressed = newButtonState;
-      if (buttonPressed) {
-        // Button pressed - clear display and show IP
+        setupWiFi();
+        setupWebServer();
+        
+        updateSensorData();
+        updateDisplay();
+    }
+
+    void update() {
+        // Check button state
+        int buttonReading = digitalRead(BUTTONPIN);
+        
+        if (buttonReading == LOW) {
+            // Button is pressed
+            if (!isButtonPressed) {
+                isButtonPressed = true;
+                showIPAddress();
+            }
+        } else {
+            // Button is released
+            if (isButtonPressed) {
+                isButtonPressed = false;
+                updateSensorData();
+                updateDisplay();
+            }
+        }
+
+        // Periodic sensor update when button is not pressed
+        if (!isButtonPressed && millis() - lastUpdateTime >= UPDATE_INTERVAL) {
+            updateSensorData();
+            updateDisplay();
+            checkAndControlRelay();
+            lastUpdateTime = millis();
+        }
+
+    }
+
+private:
+    void setupWiFi() {
+        lcd.clear();
+        lcd.print("Connecting WiFi");
+        
+        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+        while (WiFi.status() != WL_CONNECTED) {
+            delay(500);
+            Serial.print(".");
+            lcd.setCursor(0, 1);
+            lcd.print(".");
+        }
+        
+        isWiFiConnected = true;
+        Serial.println("\nWiFi Connected");
+    }
+
+    void setupWebServer() {
+        server.on("/", HTTP_GET, [this](AsyncWebServerRequest *request) {
+            request->send_P(200, "text/html", htmlContent);
+        });
+
+        server.on("/data", HTTP_GET, [this](AsyncWebServerRequest *request) {
+            String jsonResponse = generateJSONData();
+            request->send(200, "application/json", jsonResponse);
+        });
+        
+        server.begin();
+    }
+
+    void updateSensorData() {
+        currentData.temperature = dht.readTemperature();
+        currentData.humidity = dht.readHumidity();
+        currentData.lightLevel = getLightPercentage();
+        currentData.soilMoisture = getSoilMoisturePercentage();
+    }
+
+    void updateDisplay() {
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.write(byte(0));  // Temperature custom character
+        lcd.print(currentData.temperature, 1);
+        lcd.write(byte(4));  // Degrees symbol
+        lcd.print("C");
+        lcd.write(byte(5));
+        lcd.setCursor(8, 0);
+        lcd.write(byte(1));  // Humidity custom character
+        lcd.print(currentData.humidity, 1);
+        lcd.print("% A");
+        
+        // Second row: Light and Soil Moisture with custom characters
+        lcd.setCursor(0, 1);
+        lcd.write(byte(2));  // Light custom character
+        lcd.print(currentData.lightLevel);
+        lcd.print("%");
+        lcd.setCursor(7, 1);
+        lcd.write(byte(5));
+        lcd.setCursor(8, 1);
+        lcd.write(byte(3));  // Soil Moisture custom character
+        lcd.print(currentData.soilMoisture);
+        lcd.print("% ");
+        lcd.setCursor(15, 1);
+        lcd.print("S");
+
+    }
+
+    void showIPAddress() {
         lcd.clear();
         lcd.setCursor(0, 0);
         lcd.print("IP Address:");
         lcd.setCursor(0, 1);
         lcd.print(WiFi.localIP().toString());
-      } else {
-        // Button released - force sensor update
-        forceSensorUpdate = true;
-        lcd.clear();
-      }
     }
-    lastDebounceTime = millis();
-  }
-}
 
-void checkPlantHealth() {
-  float temperature = dht.readTemperature();
-  float humidity = dht.readHumidity();
-  int lightLevel = getLightPercentage();
-  int soilMoisture = getSoilMoisturePercentage();
-
-  bool isHealthy = true;
-
-  // Check conditions
-  if (temperature < 18.0 || temperature > 28.0) isHealthy = false;
-  if (humidity < 40.0 || humidity > 70.0) isHealthy = false;
-  if (lightLevel < 40) isHealthy = false;
-  if (soilMoisture < 30 || soilMoisture > 70) isHealthy = false;
-
-}
-/*  // LED Indication
-  if (!isHealthy) {
-    static unsigned long lastBlinkTime = 0;
-    static bool ledState = false;
-    unsigned long currentTime = millis();
-
-    if (currentTime - lastBlinkTime >= 500) {
-      ledState = !ledState;
-      digitalWrite(LEDPIN, ledState);
-      lastBlinkTime = currentTime;
+    int getLightPercentage() {
+        int rawValue = analogRead(LIGHTPIN);
+        return map(rawValue, 4095, 0, 0, 100);
     }
-  } else {
-    digitalWrite(LEDPIN, LOW);
-  }
-}
-*/
+
+    int getSoilMoisturePercentage() {
+        int rawValue = analogRead(SOILMOISTUREPIN);
+        return map(rawValue, 0, 4095, 0, 100);
+    }
+
+    String generateJSONData() {
+        String response;
+        StaticJsonDocument<250> doc;
+
+        doc["temperature"] = isnan(currentData.temperature) ? 0 : currentData.temperature;
+        doc["humidity"] = isnan(currentData.humidity) ? 0 : currentData.humidity;
+        doc["light"] = currentData.lightLevel;
+        doc["soilMoisture"] = currentData.soilMoisture;
+        doc["relayState"] = relayState;
+
+        serializeJson(doc, response);
+        return response;
+    }
+};
+
+PlantMonitor monitor;
+
 void setup() {
-  Serial.begin(115200);
-  
-  pinMode(BUTTONPIN, INPUT_PULLUP);
-  pinMode(SOILMOISTUREPIN, INPUT);
-  
-  dht.begin();
-  lcd.init();      
-  lcd.backlight();
-  
-  // Configure ADC
-  analogSetAttenuation(ADC_11db);
-  
-  // WiFi Connection
-  WiFi.begin(ssid, password);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-    lcd.setCursor(0, 0);
-    lcd.print("connecting...");
-  }
-
-  // Web Server Routes
-  server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send_P(200, "text/html", index_html);
-  });
-
-  server.on("/data", HTTP_GET, [](AsyncWebServerRequest *request){
-    float temperature = dht.readTemperature();
-    float humidity = dht.readHumidity();
-    int lightLevel = getLightPercentage();
-    int soilMoisture = getSoilMoisturePercentage();
-
-    String response;
-    StaticJsonDocument<250> doc;
-
-    doc["temperature"] = isnan(temperature) ? 0 : temperature;
-    doc["humidity"] = isnan(humidity) ? 0 : humidity;
-    doc["light"] = lightLevel;
-    doc["soilMoisture"] = soilMoisture;
-
-    serializeJson(doc, response);
-    request->send(200, "application/json", response);
-  });
-  
-  server.begin();
-
-  lcd.createChar(0, tempChar);
-  lcd.createChar(1, humidityChar);
-  lcd.createChar(2, lightChar);
-  lcd.createChar(3, soilChar);
-  lcd.createChar(4, degreesChar); 
-  lcd.createChar(5, verticalLineChar);
-}
-
-void updateDisplay() {
-  if (!buttonPressed) {
-    float temperature = dht.readTemperature();
-    float humidity = dht.readHumidity();
-    int lightLevel = getLightPercentage();
-    int soilMoisture = getSoilMoisturePercentage();
-    
-    if (!isnan(temperature) && 
-        (forceSensorUpdate || 
-         abs(temperature - lastTemperature) >= 0.2 ||
-         abs(humidity - lastHumidity) >= 1 ||
-         abs(lightLevel - lastLight) >= 2 ||
-         abs(soilMoisture - lastSoilMoisture) >= 3 ||
-         lastTemperature == 0)) {  
-      
-      // First row: Temperature and Humidity with custom characters
-      lcd.clear();
-      lcd.setCursor(0, 0);
-      lcd.write(byte(0));  // Temperature custom character
-      lcd.print(temperature, 1);
-      lcd.write(byte(4));  // Degrees symbol
-      lcd.print("C");
-      lcd.write(byte(5));
-      lcd.setCursor(8, 0);
-      lcd.write(byte(1));  // Humidity custom character
-      lcd.print(humidity, 1);
-      lcd.print("% A");
-      
-      // Second row: Light and Soil Moisture with custom characters
-      lcd.setCursor(0, 1);
-      lcd.write(byte(2));  // Light custom character
-      lcd.print(lightLevel);
-      lcd.print("%");
-      lcd.setCursor(7, 1);
-      lcd.write(byte(5));
-      lcd.setCursor(8, 1);
-      lcd.write(byte(3));  // Soil Moisture custom character
-      lcd.print(soilMoisture);
-      lcd.print("% ");
-      lcd.setCursor(15, 1);
-      lcd.print("S");
-      
-      // Update last known values
-      lastTemperature = temperature;
-      lastHumidity = humidity;
-      lastLight = lightLevel;
-      lastSoilMoisture = soilMoisture;
-      forceSensorUpdate = false;
-    }
-  }
+    monitor.begin();
 }
 
 void loop() {
-  checkButton();
-  checkPlantHealth();
-  updateDisplay();
-  delay(100);
+    monitor.update();
+    delay(100);
 }
