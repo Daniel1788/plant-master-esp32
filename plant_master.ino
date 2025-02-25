@@ -1,3 +1,4 @@
+#include "thingProperties.h"
 #include <WiFi.h>
 #include <DHT.h>
 #include <ESPAsyncWebServer.h>
@@ -9,10 +10,27 @@
 #define SOILMOISTUREPIN 39
 #define BUTTONPIN 15
 #define DHTTYPE DHT11
-#define RELAYPIN 16
+#define RELAYPIN 5
+#define BUZZER_PIN 13
+
+// RGB LED pins
+#define RED_PIN 12
+#define GREEN_PIN 14
+#define BLUE_PIN 27
+
+// Thresholds
+#define TEMP_MIN 18.0
+#define TEMP_MAX 30.0
+#define DISTANCE_THRESHOLD 10.0  // Distance threshold in cm
+#define MOISTURE_THRESHOLD 20    // Moisture threshold percentage
+
+// Ultrasonic sensor pins
+#define TRIG_PIN 32  // Trigger pin
+#define ECHO_PIN 33  // Echo pin
 
 const char* WIFI_SSID = "Internet AP";
 const char* WIFI_PASSWORD = "123456789";
+const char* hostname = "plant-master";
 
 class PlantMonitor {
 private:
@@ -21,21 +39,27 @@ private:
     AsyncWebServer server;
 
     bool relayState = false;
+    bool buzzerState = false;
+    unsigned long lastBuzzerToggle = 0;
+    const unsigned long BUZZER_TOGGLE_INTERVAL = 10000; // Toggle buzzer every 10 second
 
     struct SensorData {
         float temperature = 0;
         float humidity = 0;
         int lightLevel = 0;
         int soilMoisture = 0;
+        float distance = 0;
     };
 
     SensorData currentData;
     unsigned long lastUpdateTime = 0;
+    unsigned long lastCloudUpdateTime = 0;
     const unsigned long UPDATE_INTERVAL = 2000;
+    const unsigned long CLOUD_UPDATE_INTERVAL = 500;
     bool isWiFiConnected = false;
     bool isButtonPressed = false;
 
-    // Custom LCD Characters (previous definition)
+    // Custom LCD Characters
     byte customChars[6][8] = {
         {0b00100, 0b01010, 0b01010, 0b01010, 0b01110, 0b11111, 0b11111, 0b01110},  // Temp
         {0b00100, 0b00100, 0b01010, 0b01010, 0b10001, 0b10001, 0b01110, 0b00000},  // Humidity
@@ -111,6 +135,10 @@ function updateData() {
       else if (soil > 70) soilBar.style.background = '#582F0E';
       else soilBar.style.background = '#A4AC86';
       soilLabel.textContent = soil.toFixed(1) + '%';
+
+      // Update distance value
+      const distance = data.distance;
+      document.getElementById('distance-value').textContent = distance.toFixed(1) + ' cm';
     });
 }
 setInterval(updateData, 2000);
@@ -169,18 +197,105 @@ setInterval(updateData, 2000);
     </div>
     <div class='value-label'>Optimal: 30% - 70%</div>
   </div>
+
+  <!-- Distance Card -->
+        <div class='card'>
+            <div class='card-header'>
+                <i class='fas fa-ruler'></i>
+                <h2 class='card-title'>Distance</h2>
+            </div>
+            <div class='value-content'>
+                <span id='distance-value'>-- cm</span>
+            </div>
+        </div>
 </div></body></html>
     )rawliteral";
 
     void checkAndControlRelay() {
         // Control relay if soil moisture is below 35%
         if (currentData.soilMoisture < 35) {
-            digitalWrite(RELAYPIN, HIGH);  // Turn relay ON
+            digitalWrite(RELAYPIN, LOW);  // Turn relay ON
             relayState = true;
         } else {
-            digitalWrite(RELAYPIN, LOW);   // Turn relay OFF
+            digitalWrite(RELAYPIN, HIGH);   // Turn relay OFF
             relayState = false;
         }
+        
+        // Update relay state in IoT Cloud
+        pumpState = relayState;
+    }
+
+    void checkAndControlBuzzer() {
+        // Check if conditions are met for buzzer activation
+        if (currentData.distance > DISTANCE_THRESHOLD && 
+            currentData.soilMoisture < MOISTURE_THRESHOLD) {
+            
+            // Toggle buzzer state every BUZZER_TOGGLE_INTERVAL milliseconds
+            if (millis() - lastBuzzerToggle >= BUZZER_TOGGLE_INTERVAL) {
+                buzzerState = !buzzerState;
+                if (buzzerState) {
+                    tone(BUZZER_PIN, 1000, 1000); // Play 1kHz tone
+                } else {
+                    noTone(BUZZER_PIN); // Stop tone
+                }
+                lastBuzzerToggle = millis();
+            }
+        } else {
+            // Conditions not met, ensure buzzer is off
+            noTone(BUZZER_PIN);
+            buzzerState = false;
+        }
+    }
+
+    float measureDistance() {
+        // Clear the trigger pin
+        digitalWrite(TRIG_PIN, LOW);
+        delayMicroseconds(2);
+        
+        // Send trigger pulse
+        digitalWrite(TRIG_PIN, HIGH);
+        delayMicroseconds(10);
+        digitalWrite(TRIG_PIN, LOW);
+        
+        // Measure the response
+        long duration = pulseIn(ECHO_PIN, HIGH);
+        
+        // Calculate distance in centimeters
+        // Speed of sound = 343 m/s = 34300 cm/s
+        // Distance = (Time × Speed) ÷ 2
+        // Distance in cm = (duration × 0.0343) ÷ 2
+        float distance = (duration * 0.0343) / 2;
+        
+        return distance;
+    }
+
+    void updateRGBLED() {
+        if (currentData.temperature < TEMP_MIN) {
+            // Too cold - Blue
+            digitalWrite(RED_PIN, LOW);
+            digitalWrite(GREEN_PIN, LOW);
+            digitalWrite(BLUE_PIN, HIGH);
+        } else if (currentData.temperature > TEMP_MAX) {
+            // Too hot - Red
+            digitalWrite(RED_PIN, HIGH);
+            digitalWrite(GREEN_PIN, LOW);
+            digitalWrite(BLUE_PIN, LOW);
+        } else {
+            // Just right - Green
+            digitalWrite(RED_PIN, LOW);
+            digitalWrite(GREEN_PIN, HIGH);
+            digitalWrite(BLUE_PIN, LOW);
+        }
+    }
+
+
+    void updateCloudData() {
+        // Update IoT Cloud variables
+        temperatura = currentData.temperature;
+        umaer = currentData.humidity;
+        luminozitate = currentData.lightLevel;
+        umsol = currentData.soilMoisture;
+        pumpState = relayState;
     }
 
 public:
@@ -194,8 +309,33 @@ public:
         pinMode(BUTTONPIN, INPUT_PULLUP);
         pinMode(SOILMOISTUREPIN, INPUT);
 
+
+        // Initialize RGB LED pins
+        pinMode(RED_PIN, OUTPUT);
+        pinMode(GREEN_PIN, OUTPUT);
+        pinMode(BLUE_PIN, OUTPUT);
+        
+        // Initially turn off all LED colors
+        digitalWrite(RED_PIN, LOW);
+        digitalWrite(GREEN_PIN, LOW);
+        digitalWrite(BLUE_PIN, LOW);
+
+        // Initialize ultrasonic sensor pins
+        pinMode(TRIG_PIN, OUTPUT);
+        pinMode(ECHO_PIN, INPUT);
+
+        // Initialize buzzer pin
+        pinMode(BUZZER_PIN, OUTPUT);
+
         pinMode(RELAYPIN, OUTPUT);  // Set relay pin as output
-        digitalWrite(RELAYPIN, LOW);  // Ensure relay starts in OFF state
+        digitalWrite(RELAYPIN, HIGH);  // Ensure relay starts in OFF state
+
+        initProperties();
+  
+        // Connect to Arduino IoT Cloud
+        ArduinoCloud.begin(ArduinoIoTPreferredConnection);
+        setDebugMessageLevel(2);
+        ArduinoCloud.printDebugInfo();
         
         dht.begin();
         lcd.init();      
@@ -215,6 +355,8 @@ public:
     }
 
     void update() {
+        ArduinoCloud.update();
+      
         // Check button state
         int buttonReading = digitalRead(BUTTONPIN);
         
@@ -238,7 +380,15 @@ public:
             updateSensorData();
             updateDisplay();
             checkAndControlRelay();
+            updateRGBLED();
+            checkAndControlBuzzer();
             lastUpdateTime = millis();
+        }
+
+        // Periodic cloud update
+        if (millis() - lastCloudUpdateTime >= CLOUD_UPDATE_INTERVAL) {
+            updateCloudData();
+            lastCloudUpdateTime = millis();
         }
 
     }
@@ -248,6 +398,7 @@ private:
         lcd.clear();
         lcd.print("Connecting WiFi");
         
+        WiFi.setHostname(hostname);
         WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
         while (WiFi.status() != WL_CONNECTED) {
             delay(500);
@@ -278,6 +429,9 @@ private:
         currentData.humidity = dht.readHumidity();
         currentData.lightLevel = getLightPercentage();
         currentData.soilMoisture = getSoilMoisturePercentage();
+        currentData.distance = measureDistance();
+
+      
     }
 
     void updateDisplay() {
@@ -306,6 +460,9 @@ private:
         lcd.print("% ");
         lcd.setCursor(15, 1);
         lcd.print("S");
+      Serial.println(currentData.distance);
+      Serial.println("\n");
+      
 
     }
 
@@ -327,6 +484,7 @@ private:
         return map(rawValue, 0, 4095, 0, 100);
     }
 
+
     String generateJSONData() {
         String response;
         StaticJsonDocument<250> doc;
@@ -336,6 +494,8 @@ private:
         doc["light"] = currentData.lightLevel;
         doc["soilMoisture"] = currentData.soilMoisture;
         doc["relayState"] = relayState;
+        doc["distance"] = currentData.distance;
+        doc["buzzerState"] = buzzerState;
 
         serializeJson(doc, response);
         return response;
@@ -351,4 +511,9 @@ void setup() {
 void loop() {
     monitor.update();
     delay(100);
+}
+
+void onPumpStateChange() {
+    // Handle manual pump control from the cloud
+    digitalWrite(RELAYPIN, pumpState);
 }
