@@ -1,3 +1,4 @@
+#include <ESPmDNS.h>
 #include "thingProperties.h"
 #include <WiFi.h>
 #include <DHT.h>
@@ -5,10 +6,10 @@
 #include <ArduinoJson.h>
 #include <LiquidCrystal_I2C.h>
 
-#define DHTPIN 4
-#define LIGHTPIN 34
-#define SOILMOISTUREPIN 39
-#define BUTTONPIN 15
+#define DHTPIN 4 // y
+#define LIGHTPIN 34 // y
+#define SOILMOISTUREPIN 39 // m
+#define BUTTONPIN 15 
 #define DHTTYPE DHT11
 #define RELAYPIN 5
 #define BUZZER_PIN 13
@@ -227,14 +228,14 @@ setInterval(updateData, 2000);
 
     void checkAndControlBuzzer() {
         // Check if conditions are met for buzzer activation
-        if (currentData.distance > DISTANCE_THRESHOLD && 
-            currentData.soilMoisture < MOISTURE_THRESHOLD) {
+        if (/*currentData.distance > DISTANCE_THRESHOLD && */
+            currentData.soilMoisture < 70) {
             
-            // Toggle buzzer state every BUZZER_TOGGLE_INTERVAL milliseconds
+             // Toggle buzzer state every BUZZER_TOGGLE_INTERVAL milliseconds
             if (millis() - lastBuzzerToggle >= BUZZER_TOGGLE_INTERVAL) {
                 buzzerState = !buzzerState;
                 if (buzzerState) {
-                    tone(BUZZER_PIN, 1000, 1000); // Play 1kHz tone
+                    tone(BUZZER_PIN, 2000, 1000); // Play 1kHz tone
                 } else {
                     noTone(BUZZER_PIN); // Stop tone
                 }
@@ -245,6 +246,7 @@ setInterval(updateData, 2000);
             noTone(BUZZER_PIN);
             buzzerState = false;
         }
+
     }
 
     float measureDistance() {
@@ -325,6 +327,8 @@ public:
         pinMode(ECHO_PIN, INPUT);
 
         // Initialize buzzer pin
+        ledcSetup(0, 5000, 8);  // Channel 0, 5000 Hz, 8-bit resolution
+        ledcAttachPin(BUZZER_PIN, 0);  // Attach BUZZER_PIN to channel 0
         pinMode(BUZZER_PIN, OUTPUT);
 
         pinMode(RELAYPIN, OUTPUT);  // Set relay pin as output
@@ -420,8 +424,17 @@ private:
             String jsonResponse = generateJSONData();
             request->send(200, "application/json", jsonResponse);
         });
-        
+
+        if (!MDNS.begin("plant-master")) {
+          Serial.println("Error setting up MDNS responder!");
+          while (1) {
+            delay(1000);
+        }
+  }
+  Serial.println("mDNS responder started");
+      
         server.begin();
+        MDNS.addService("http", "tcp", 80);
     }
 
     void updateSensorData() {
@@ -479,11 +492,16 @@ private:
         return map(rawValue, 4095, 0, 0, 100);
     }
 
-    int getSoilMoisturePercentage() {
+    /*int getSoilMoisturePercentage() {
         int rawValue = analogRead(SOILMOISTUREPIN);
         return map(rawValue, 0, 4095, 0, 100);
-    }
+    }*/
 
+
+    int getSoilMoisturePercentage() {
+        int rawValue = analogRead(SOILMOISTUREPIN);
+        return map(rawValue, 4095, 0, 0, 100);
+      } //pentru senzorul nou
 
     String generateJSONData() {
         String response;
